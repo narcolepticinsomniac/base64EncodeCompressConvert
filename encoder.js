@@ -13,7 +13,7 @@
   const sliderLabel = document.getElementById('compression-label');
   const maxDimSelect = document.getElementById('max-dim-select');
 
-  label.addEventListener('click', e => {
+  label.addEventListener('click', (e) => {
     if (e.target === select) return;
     e.preventDefault();
     try {
@@ -31,19 +31,19 @@
     req.onerror = () => reject(req.error);
   });
 
-  const dbOp = (mode, fn) => dbPromise.then(db => new Promise((resolve, reject) => {
+  const dbOp = (mode, fn) => dbPromise.then((db) => new Promise((resolve, reject) => {
     const tx = db.transaction('items', mode);
     const res = fn(tx.objectStore('items'));
     tx.oncomplete = () => resolve(res?.result);
     tx.onerror = () => reject(tx.error);
   }));
 
-  const dbSaveItem = item => dbOp('readwrite', s => s.put(item));
-  const dbDeleteItem = id => dbOp('readwrite', s => s.delete(id));
-  const dbClearItems = () => dbOp('readwrite', s => s.clear());
-  const dbGetAllItems = () => dbOp('readonly', s => s.getAll());
+  const dbSaveItem = (item) => dbOp('readwrite', (s) => s.put(item));
+  const dbDeleteItem = (id) => dbOp('readwrite', (s) => s.delete(id));
+  const dbClearItems = () => dbOp('readwrite', (s) => s.clear());
+  const dbGetAllItems = () => dbOp('readonly', (s) => s.getAll());
 
-  const syncSliderUI = save => {
+  const syncSliderUI = (save) => {
     const val = parseInt(slider.value, 10);
     sliderLabel.textContent = val === 0 ? '0% (Original / Lossless)' : `${val}% (Lossy WebP)`;
     if (save && localStorage) {
@@ -54,6 +54,7 @@
   if (localStorage && localStorage.getItem('slider-compression') !== null) {
     slider.value = localStorage.getItem('slider-compression');
   }
+
   syncSliderUI(false);
 
   if (localStorage && localStorage.getItem('slider-max-dim') !== null) {
@@ -74,15 +75,15 @@
 
   addEventListener('pageshow', () => syncSliderUI(false));
 
-  addEventListener('dragenter', e => {
+  addEventListener('dragenter', (e) => {
     e.preventDefault();
     dragCounter++;
     document.body.classList.add('dragging');
   });
 
-  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('dragover', (e) => e.preventDefault());
 
-  addEventListener('dragleave', e => {
+  addEventListener('dragleave', (e) => {
     e.preventDefault();
     if (--dragCounter <= 0) {
       dragCounter = 0;
@@ -90,14 +91,37 @@
     }
   });
 
-  addEventListener('drop', e => {
+  addEventListener('drop', (e) => {
     e.preventDefault();
     dragCounter = 0;
     document.body.classList.remove('dragging');
-    if (e.dataTransfer?.files?.length) processFiles(e.dataTransfer.files);
+
+    if (e.dataTransfer?.files?.length) {
+      processFiles(e.dataTransfer.files);
+      return;
+    }
+
+    const uriList = e.dataTransfer?.getData('text/uri-list');
+    const plainText = e.dataTransfer?.getData('text/plain');
+    let rawUrl = (uriList || plainText || '')
+      .split(/\r?\n/)
+      .find((line) => line.trim() && !line.startsWith('#'))
+      ?.trim();
+
+    if (!rawUrl) {
+      const html = e.dataTransfer?.getData('text/html');
+      const srcMatch = html?.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (srcMatch) rawUrl = srcMatch[1];
+    }
+
+    if (rawUrl && /^https?:\/\/\S+/i.test(rawUrl)) {
+      fetchUrlToFile(rawUrl);
+    } else if (rawUrl && /^data:/i.test(rawUrl)) {
+      fetchUrlToFile(rawUrl);
+    }
   });
 
-  const stripPngMetadata = bytes => {
+  const stripPngMetadata = (bytes) => {
     const stripTypes = ['iCCP', 'eXIf', 'tEXt', 'zTXt', 'iTXt', 'pHYs', 'tIME'];
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const chunks = [bytes.slice(0, 8)];
@@ -115,7 +139,7 @@
 
     const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.length, 0));
     let pos = 0;
-    chunks.forEach(c => { out.set(c, pos); pos += c.length; });
+    chunks.forEach((c) => { out.set(c, pos); pos += c.length; });
     return out;
   };
 
@@ -139,13 +163,13 @@
 
     if (isLossless && !isSvg) {
       if (file.type === 'image/png') {
-        file.arrayBuffer().then(origBuf => {
+        file.arrayBuffer().then((origBuf) => {
           const stripped = stripPngMetadata(new Uint8Array(origBuf));
           resolve(encodeBytes(stripped, 'image/png'));
         }).catch(reject);
       } else {
         const reader = new FileReader();
-        reader.onload = e => resolve(e.target.result);
+        reader.onload = (e) => resolve(e.target.result);
         reader.onerror = reject;
         reader.readAsDataURL(file);
       }
@@ -155,7 +179,7 @@
     const mimeType = isLossless ? 'image/png' : 'image/webp';
 
     const reader = new FileReader();
-    reader.onload = e => {
+    reader.onload = (e) => {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
@@ -171,8 +195,8 @@
         canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
 
         const quality = Math.max(0.05, 1 - (compressionLevel / 100));
-        canvas.toBlob(blob => {
-          blob.arrayBuffer().then(buf => {
+        canvas.toBlob((blob) => {
+          blob.arrayBuffer().then((buf) => {
             let bytes = new Uint8Array(buf);
             if (bytes.length > 20) {
               const str = String.fromCharCode(...bytes.slice(0, 40));
@@ -232,7 +256,7 @@
     }
   };
 
-  const processFiles = async fileList => {
+  const processFiles = async (fileList) => {
     const compressionLevel = parseInt(slider.value, 10);
     const MAX_INPUT_BYTES = 10 * 1024 * 1024;
 
@@ -254,12 +278,12 @@
       }
 
       const reader = new FileReader();
-      reader.onload = event => fileLoaded(file.name, event.target.result, originalB64Length, null, file);
+      reader.onload = (event) => fileLoaded(file.name, event.target.result, originalB64Length, null, file);
       reader.readAsDataURL(file);
     }
   };
 
-  addEventListener('paste', e => {
+  addEventListener('paste', (e) => {
     if (['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName)) return;
 
     const items = e.clipboardData?.items;
@@ -311,7 +335,7 @@
   const el = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
     Object.assign(node, props);
-    children.forEach(child => node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child));
+    children.forEach((child) => node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child));
     return node;
   };
 
@@ -418,11 +442,11 @@
     }
   };
 
-  dbGetAllItems().then(items => {
+  dbGetAllItems().then((items) => {
     items
       .sort((a, b) => a.ts - b.ts)
-      .forEach(item => fileLoaded(item.filename, item.uri, item.orig, item));
-  }).catch(err => console.warn('IndexedDB restore skipped:', err));
+      .forEach((item) => fileLoaded(item.filename, item.uri, item.orig, item));
+  }).catch((err) => console.warn('IndexedDB restore skipped:', err));
 
   filePicker.onchange = () => {
     processFiles(filePicker.files);
@@ -444,7 +468,7 @@
     syncSliderUI(false);
   };
 
-  const fetchUrlToFile = async url => {
+  const fetchUrlToFile = async (url) => {
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -459,6 +483,7 @@
   };
 
   const autoUrl = new URLSearchParams(location.search).get('url');
+
   if (autoUrl) {
     history.replaceState({}, '', location.pathname);
     fetchUrlToFile(autoUrl);

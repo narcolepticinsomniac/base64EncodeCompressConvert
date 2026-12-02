@@ -14,7 +14,15 @@ const openEncoder = (imageUrl = '') => {
   chrome.tabs.create({ url: dest, active: true });
 };
 
-chrome.action.onClicked.addListener(() => openEncoder());
+chrome.action.onClicked.addListener((tab) => {
+  const url = tab?.url || '';
+
+  if (/^https?:\/\/.+\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)(\?.*)?$/i.test(url)) {
+    openEncoder(url);
+  } else {
+    openEncoder();
+  }
+});
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_ID) return;
@@ -39,4 +47,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   openEncoder();
+});
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'ENCODE_URL' && msg.url) {
+    openEncoder(msg.url);
+  }
 });
