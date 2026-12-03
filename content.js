@@ -9,6 +9,7 @@
   let dragHint = null;
   let droppedOnSamePage = false;
   const externalSvgCache = new Map();
+  const maskMetaMap = new WeakMap();
 
   const getEffectiveBase = () => {
     const base = document.baseURI;
@@ -219,17 +220,38 @@
   };
 
   const parseCssRgba = cssColor => {
-    const m = cssColor?.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!cssColor) return null;
+    // Matches both legacy rgba(r, g, b, a) and modern space-separated rgb(r g b / a)
+    const m = cssColor.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.%]+))?\s*\)/i);
     if (!m) return null;
+    let alpha = 1;
+    if (m[4] !== undefined) {
+      alpha = m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+    }
     return {
       rgb: `rgb(${m[1]}, ${m[2]}, ${m[3]})`,
-      alpha: m[4] !== undefined ? parseFloat(m[4]) : 1
+      alpha: Number.isFinite(alpha) ? alpha : 1
     };
   };
 
-  const bakeSvgMaskColor = async (dataUrl, cssColor, baseName) => {
+  const getInteractiveContainerBg = el => {
+    let cur = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (isInteractiveContainer(cur)) {
+        const bg = getComputedStyle(cur).backgroundColor;
+        const parsed = parseCssRgba(bg);
+        if (parsed && parsed.alpha > 0) return bg;
+      }
+      cur = cur.parentElement;
+    }
+    return '';
+  };
+
+  const bakeSvgMaskColor = async (dataUrl, cssColor, baseName, extraOpacity = 1, backdropBg = '') => {
     const parsedColor = parseCssRgba(cssColor);
-    if (!parsedColor || parsedColor.alpha === 0) return null;
+    if (!parsedColor) return null;
+    const finalAlpha = Math.max(0, Math.min(1, parsedColor.alpha * extraOpacity));
+    if (finalAlpha === 0) return null;
 
     const res = await fetch(dataUrl);
     const svgText = await res.text();
@@ -238,8 +260,8 @@
     if (!svgEl || doc.querySelector('parsererror')) return null;
 
     svgEl.setAttribute('fill', parsedColor.rgb);
-    if (parsedColor.alpha < 1) {
-      svgEl.setAttribute('fill-opacity', String(parsedColor.alpha));
+    if (finalAlpha < 1) {
+      svgEl.setAttribute('fill-opacity', String(Math.round(finalAlpha * 1000) / 1000));
     }
 
     for (const node of svgEl.querySelectorAll('[fill], [stroke]')) {
@@ -262,6 +284,21 @@
       }
     }
 
+    const parsedBackdrop = parseCssRgba(backdropBg);
+    if (parsedBackdrop && parsedBackdrop.alpha > 0) {
+      const vb = (svgEl.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+      const rect = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', Number.isFinite(vb[0]) ? String(vb[0]) : '0');
+      rect.setAttribute('y', Number.isFinite(vb[1]) ? String(vb[1]) : '0');
+      rect.setAttribute('width', Number.isFinite(vb[2]) ? String(vb[2]) : '100%');
+      rect.setAttribute('height', Number.isFinite(vb[3]) ? String(vb[3]) : '100%');
+      rect.setAttribute('fill', parsedBackdrop.rgb);
+      if (parsedBackdrop.alpha < 1) {
+        rect.setAttribute('fill-opacity', String(Math.round(parsedBackdrop.alpha * 1000) / 1000));
+      }
+      svgEl.insertBefore(rect, svgEl.firstChild);
+    }
+
     const xml = new XMLSerializer().serializeToString(svgEl);
     return {
       url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`,
@@ -270,7 +307,7 @@
     };
   };
 
-  const renderCssImageLayer = async (el, pseudo, imgUrl, isMask = false) => {
+  const renderCssImageLayer = async (el, pseudo, imgUrl, isMask = false, forceBackdrop = false) => {
     try {
       const style = pseudo ? getComputedStyle(el, pseudo) : getComputedStyle(el);
       const rect = el.getBoundingClientRect();
@@ -284,12 +321,27 @@
 
       const baseName = getFilenameFromUrl(imgUrl).replace(/\.[^.]+$/, '') || (isMask ? 'masked-icon' : 'sprite-slice');
 
+      const bgColor = style.backgroundColor;
+      const isUnresolvedBg = !bgColor || bgColor === 'rgba(0, 0, 0, 0)' || bgColor === 'transparent' || bgColor.toLowerCase() === 'currentcolor';
+      const elColor = getComputedStyle(el).color;
+      const resolvedMaskColor = !isUnresolvedBg
+        ? bgColor
+        : (style.color && style.color.toLowerCase() !== 'currentcolor'
+          ? style.color
+          : (elColor && elColor.toLowerCase() !== 'currentcolor' ? elColor : 'rgb(0, 0, 0)'));
+      const elOpacity = pseudo ? (parseFloat(getComputedStyle(el).opacity) || 1) : 1;
+      const layerOpacity = (parseFloat(style.opacity) || 1) * elOpacity;
+      const containerBg = isMask ? getInteractiveContainerBg(el) : '';
+      const activeBackdrop = forceBackdrop ? containerBg : '';
+
       if (isMask && fetched.url.startsWith('data:image/svg+xml')) {
-        const maskColor = (style.backgroundColor && style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent')
-          ? style.backgroundColor
-          : (style.color || 'rgb(0, 0, 0)');
-        const bakedSvg = await bakeSvgMaskColor(fetched.url, maskColor, baseName);
-        if (bakedSvg) return bakedSvg;
+        const bakedSvg = await bakeSvgMaskColor(fetched.url, resolvedMaskColor, baseName, layerOpacity, activeBackdrop);
+        if (bakedSvg) {
+          if (!forceBackdrop) {
+            maskMetaMap.set(bakedSvg, { el, pseudo, imgUrl, containerBg });
+          }
+          return bakedSvg;
+        }
       }
 
       if (boxW < 2 || boxH < 2 || boxW > 1024 || boxH > 1024) return null;
@@ -376,18 +428,28 @@
       }
 
       if (isMask) {
-        const bgColor = style.backgroundColor;
+        ctx.globalAlpha = layerOpacity;
         ctx.globalCompositeOperation = 'source-in';
-        ctx.fillStyle = (bgColor && bgColor !== 'rgba(0, 0, 0, 0)' && bgColor !== 'transparent')
-          ? bgColor
-          : (style.color || '#000000');
+        ctx.fillStyle = resolvedMaskColor;
         ctx.fillRect(0, 0, boxW, boxH);
+        ctx.globalAlpha = 1;
+
+        if (activeBackdrop) {
+          ctx.globalCompositeOperation = 'destination-over';
+          ctx.fillStyle = activeBackdrop;
+          ctx.fillRect(0, 0, boxW, boxH);
+          ctx.globalCompositeOperation = 'source-over';
+        }
       }
 
-      return {
+      const result = {
         url: canvas.toDataURL('image/png'),
         filename: `${baseName}.png`
       };
+      if (isMask && !forceBackdrop) {
+        maskMetaMap.set(result, { el, pseudo, imgUrl, containerBg });
+      }
+      return result;
     } catch {
       return null;
     }
@@ -770,7 +832,133 @@
     setupStandalonePage();
   }
 
+  let lastContextEventSnapshot = null;
+
+  const getSafeIconName = (name, fallbackUrl = '') => {
+    const candidate = (name && !name.startsWith('data:'))
+      ? name
+      : (fallbackUrl && !fallbackUrl.startsWith('data:') ? getFilenameFromUrl(fallbackUrl) : '');
+    return candidate || `inline-svg-${Date.now()}.svg`;
+  };
+
+  const suffixHoverFilename = baseName => (
+    /\.[^/.]+$/.test(baseName)
+      ? baseName.replace(/(\.[^/.]+)$/, '-hover$1')
+      : `${baseName}-hover`
+  );
+
+  const buildNonHoverCloneMap = snapshot => {
+    const rawPath = [...snapshot.path];
+    const shadowIdx = rawPath.findIndex(n => n instanceof ShadowRoot);
+    const scopedPath = shadowIdx !== -1 ? rawPath.slice(0, shadowIdx) : rawPath;
+    const mountRoot = shadowIdx !== -1 ? rawPath[shadowIdx] : document.body;
+
+    const ancestors = scopedPath
+      .filter(n => n?.nodeType === 1 && n !== document.documentElement && n !== document.body)
+      .reverse();
+
+    if (!ancestors.length || !mountRoot) return null;
+
+    const host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    Object.assign(host.style, {
+      position: 'fixed',
+      left: '-99999px',
+      top: '-99999px',
+      visibility: 'hidden',
+      pointerEvents: 'none',
+      // Inherit root/body typography & color variables so currentColor resolves accurately
+      color: getComputedStyle(document.body).color
+    });
+
+    const nodeMap = new Map();
+    let parentClone = host;
+
+    for (let i = 0; i < ancestors.length; i++) {
+      const orig = ancestors[i];
+      const isTarget = i === ancestors.length - 1;
+      const clone = orig.cloneNode(isTarget);
+
+      // Strip interactive state attributes/classes that stick after right-clicking
+      clone.removeAttribute('open');
+      if (clone.matches(':focus')) clone.blur?.();
+
+      clone.style.setProperty('transition', 'none', 'important');
+      clone.style.setProperty('animation', 'none', 'important');
+      parentClone.appendChild(clone);
+      nodeMap.set(orig, clone);
+
+      if (isTarget) {
+        const origDesc = orig.querySelectorAll('*');
+        const cloneDesc = clone.querySelectorAll('*');
+        for (let j = 0; j < origDesc.length; j++) {
+          if (cloneDesc[j]) {
+            cloneDesc[j].style.setProperty('transition', 'none', 'important');
+            cloneDesc[j].style.setProperty('animation', 'none', 'important');
+            nodeMap.set(origDesc[j], cloneDesc[j]);
+          }
+        }
+      }
+      parentClone = clone;
+    }
+
+    mountRoot.appendChild(host);
+
+    // Force synchronous style & pseudo-element (::before / ::after) recalc
+    const targetClone = nodeMap.get(ancestors[ancestors.length - 1]);
+    if (targetClone) {
+      void targetClone.offsetHeight;
+      getComputedStyle(targetClone).color;
+      getComputedStyle(targetClone, '::before').backgroundColor;
+      getComputedStyle(targetClone, '::after').backgroundColor;
+    }
+
+    return {
+      nodeMap,
+      targetClone,
+      cleanup: () => host.remove()
+    };
+  };
+
+  const captureRestTarget = async snapshot => {
+    if (!snapshot?.path?.length) return null;
+    const clonedEnv = buildNonHoverCloneMap(snapshot);
+    if (!clonedEnv?.targetClone) return null;
+
+    try {
+      const clonePath = [...snapshot.path]
+        .map(n => clonedEnv.nodeMap.get(n))
+        .filter(Boolean);
+
+      if (!clonePath.length) return null;
+
+      const restSnapshot = {
+        target: clonePath[0],
+        clientX: -1,
+        clientY: -1,
+        path: clonePath,
+        composedPath: () => clonePath
+      };
+      return await extractImageTarget(restSnapshot);
+    } catch {
+      return null;
+    } finally {
+      clonedEnv.cleanup();
+    }
+  };
+
   addEventListener('contextmenu', e => {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+    const startEl = e.target?.nodeType === 1 ? e.target : path.find(n => n?.nodeType === 1);
+    lastContextEventSnapshot = {
+      target: e.target,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      path,
+      composedPath: () => path,
+      hoverContainerBg: startEl ? getInteractiveContainerBg(startEl) : ''
+    };
+
     lastRightClickedTarget = extractImageTarget(e).then(found => {
       if (!found && !e.target?.closest?.('imagus-popup, #imagus')) return null;
       return found;
@@ -821,40 +1009,99 @@
     }
   });
 
+  const hydrateItemDataUrl = async (item, baseUrl) => {
+    if (!item?.url) return null;
+    if (item.url.startsWith('data:')) return { ...item, baseUrl };
+    const inPageResult = await fetchInPageAsDataUrl(item.url);
+    if (inPageResult?.url) {
+      return {
+        ...item,
+        url: inPageResult.url,
+        filename: item.filename || inPageResult.filename,
+        baseUrl
+      };
+    }
+    return { ...item, baseUrl };
+  };
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type !== 'GET_TARGET_IMAGE') return;
 
     (async () => {
       const baseUrl = getEffectiveBase();
-      let target = isStandaloneImage()
-        ? { url: location.href }
-        : await Promise.resolve(lastRightClickedTarget);
 
-      if (!target?.url && msg.srcUrl) {
-        target = { url: toAbsoluteUrl(msg.srcUrl) };
-      }
-      if (!target?.url && msg.fallbackLink && /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)(\?.*)?$/i.test(msg.fallbackLink)) {
-        target = { url: toAbsoluteUrl(msg.fallbackLink) };
-      }
-      if (!target?.url) {
-        const input = prompt('Enter image URL to encode:')?.trim() || '';
-        target = { url: input ? toAbsoluteUrl(input) : '' };
+      if (isStandaloneImage()) {
+        const single = await hydrateItemDataUrl({ url: location.href }, baseUrl);
+        sendResponse({ ...single, items: single ? [single] : [] });
+        return;
       }
 
-      if (target?.url && !target.url.startsWith('data:')) {
-        const inPageResult = await fetchInPageAsDataUrl(target.url);
-        if (inPageResult?.url) {
-          sendResponse({
-            ...target,
-            url: inPageResult.url,
-            filename: target.filename || inPageResult.filename,
-            baseUrl
-          });
-          return;
+      const hoverTarget = await Promise.resolve(lastRightClickedTarget);
+      const restTarget = hoverTarget ? await captureRestTarget(lastContextEventSnapshot) : null;
+
+      let finalHover = hoverTarget;
+      const finalRest = restTarget;
+
+      // Masks only: if foreground color/opacity is identical in both states, check if the
+      // interactive container (<a.p-navgroup-link>, <button>) changed background-color on hover
+      const hoverMaskMeta = finalHover ? maskMetaMap.get(finalHover) : null;
+      const restMaskMeta = finalRest ? maskMetaMap.get(finalRest) : null;
+      const hoverBg = lastContextEventSnapshot?.hoverContainerBg || '';
+      const restBg = restMaskMeta?.containerBg || '';
+      if (
+        finalRest?.url &&
+        finalHover?.url &&
+        finalRest.url === finalHover.url &&
+        hoverMaskMeta &&
+        hoverBg &&
+        hoverBg !== restBg
+      ) {
+        const { el, pseudo, imgUrl } = hoverMaskMeta;
+        const container = el.closest('a, button, summary, label, [role="button"], [role="link"], [role="menuitem"]');
+        const prevContainerBg = container?.style.backgroundColor;
+        if (container) container.style.setProperty('background-color', hoverBg, 'important');
+        try {
+          const rebakedHover = await renderCssImageLayer(el, pseudo, imgUrl, true, true);
+          if (rebakedHover?.url && rebakedHover.url !== finalRest.url) {
+            finalHover = rebakedHover;
+          }
+        } finally {
+          if (container) container.style.backgroundColor = prevContainerBg || '';
         }
       }
 
-      sendResponse({ ...target, baseUrl });
+      const rawItems = [];
+      if (finalRest?.url && finalHover?.url && finalRest.url !== finalHover.url) {
+        const cleanBaseName = getSafeIconName(
+          finalRest.filename || finalHover.filename,
+          !finalRest.url.startsWith('data:') ? finalRest.url : finalHover.url
+        );
+        rawItems.push({
+          ...finalRest,
+          filename: cleanBaseName
+        });
+        rawItems.push({
+          ...finalHover,
+          filename: suffixHoverFilename(cleanBaseName)
+        });
+      } else if (finalHover?.url || finalRest?.url) {
+        const chosen = finalRest || finalHover;
+        rawItems.push({
+          ...chosen,
+          filename: getSafeIconName(chosen.filename, chosen.url)
+        });
+      } else if (msg.srcUrl) {
+        rawItems.push({ url: toAbsoluteUrl(msg.srcUrl) });
+      } else if (msg.fallbackLink && /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)(\?.*)?$/i.test(msg.fallbackLink)) {
+        rawItems.push({ url: toAbsoluteUrl(msg.fallbackLink) });
+      } else {
+        const input = prompt('Enter image URL to encode:')?.trim() || '';
+        if (input) rawItems.push({ url: toAbsoluteUrl(input) });
+      }
+
+      const hydrated = (await Promise.all(rawItems.map(item => hydrateItemDataUrl(item, baseUrl)))).filter(Boolean);
+      const primary = hydrated[0] || { url: '', baseUrl };
+      sendResponse({ ...primary, items: hydrated, baseUrl });
     })();
 
     return true;

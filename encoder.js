@@ -415,10 +415,11 @@
     match.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     match.animate(
       [
-        { borderColor: 'hsl(180, 75%, 60%)', boxShadow: '0 0 0 2px hsla(180, 75%, 60%, 0.35)' },
-        { borderColor: 'hsl(196, 42%, 20%)', boxShadow: 'none' }
+        { borderColor: 'hsl(180, 85%, 62%)', boxShadow: '0 0 0 3px hsla(180, 85%, 62%, 0.45)', offset: 0 },
+        { borderColor: 'hsl(180, 85%, 62%)', boxShadow: '0 0 0 3px hsla(180, 85%, 62%, 0.45)', offset: 0.4 },
+        { borderColor: 'hsl(196, 42%, 20%)', boxShadow: 'none', offset: 1 }
       ],
-      { duration: 900, easing: 'ease-out' }
+      { duration: 1800, easing: 'ease-out' }
     );
     return true;
   };
@@ -450,6 +451,15 @@
       if (file.type.startsWith('image/')) {
         try {
           const dataUri = await processImage(file, compressionLevel);
+          const existingUriCard = [...results.querySelectorAll('.item')].find(
+            c => c.querySelector('textarea')?.value === dataUri
+          );
+          if (existingUriCard) {
+            seenHashes.add(fileHash);
+            if (file._sourceUrl) seenUrls.add(file._sourceUrl);
+            bumpDuplicateCard({ hash: existingUriCard.dataset.hash, url: existingUriCard.dataset.sourceUrl });
+            continue;
+          }
           addItemCard({
             filename: file.name,
             dataUri,
@@ -756,6 +766,14 @@
     }
   };
 
+  const ingestIncomingItems = async items => {
+    for (const item of items) {
+      if (item?.url) {
+        await fetchUrlToFile(item.url, item.html || '', item.filename || '');
+      }
+    }
+  };
+
   const params = new URLSearchParams(location.search);
   const autoUrl = params.get('url');
   const isPending = params.get('pending');
@@ -765,8 +783,11 @@
     if (autoUrl) {
       fetchUrlToFile(autoUrl);
     } else if (isPending) {
-      chrome.storage.local.get('pendingData', ({ pendingData }) => {
-        if (pendingData?.url) {
+      chrome.storage.local.get(['pendingItems', 'pendingData'], ({ pendingItems, pendingData }) => {
+        if (Array.isArray(pendingItems) && pendingItems.length) {
+          chrome.storage.local.remove('pendingItems');
+          ingestIncomingItems(pendingItems);
+        } else if (pendingData?.url) {
           chrome.storage.local.remove('pendingData');
           fetchUrlToFile(pendingData.url, pendingData.html || '', pendingData.filename || '');
         }
@@ -775,7 +796,10 @@
   }
 
   chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
-    if (msg?.type === 'ADD_IMAGE' && msg.url) {
+    if (msg?.type === 'ADD_IMAGES' && Array.isArray(msg.items)) {
+      ingestIncomingItems(msg.items);
+      sendResponse({ ok: true });
+    } else if (msg?.type === 'ADD_IMAGE' && msg.url) {
       fetchUrlToFile(msg.url, msg.html || '', msg.filename || '');
       sendResponse({ ok: true });
     }

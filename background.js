@@ -19,30 +19,34 @@ const resolveUrl = (rawUrl, baseUrl) => {
   }
 };
 
-const openEncoder = async (imageUrl = '', rawHtml = '', pageUrl = '', filename = '') => {
+const openEncoderBatch = async (rawItems = [], pageUrl = '') => {
   const base = chrome.runtime.getURL('encoder.html');
-  const fullUrl = resolveUrl(imageUrl, pageUrl);
-  const existingTabs = await chrome.tabs.query({ url: `${base}*` });
+
+  const items = rawItems
+    .map(item => ({
+      url: resolveUrl(item.url, item.baseUrl || pageUrl),
+      html: item.html || '',
+      filename: item.filename || ''
+    }))
+    .filter(item => item.url);
+
+  const allTabs = await chrome.tabs.query({});
+  const existingTabs = allTabs.filter(t => t.url?.startsWith(base));
 
   if (existingTabs.length > 0) {
     const targetTab = existingTabs[0];
     await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
     await chrome.tabs.update(targetTab.id, { active: true });
 
-    if (fullUrl) {
+    if (items.length > 0) {
       try {
-        // Wait for an explicit ACK from encoder.js so discarded/loading tabs fall back cleanly
         const ack = await chrome.tabs.sendMessage(targetTab.id, {
-          type: 'ADD_IMAGE',
-          url: fullUrl,
-          html: rawHtml,
-          filename
+          type: 'ADD_IMAGES',
+          items
         });
         if (!ack?.ok) throw new Error('No ACK');
       } catch {
-        await chrome.storage.local.set({
-          pendingData: { url: fullUrl, html: rawHtml, filename }
-        });
+        await chrome.storage.local.set({ pendingItems: items });
         if (targetTab.url === `${base}?pending=1`) {
           await chrome.tabs.reload(targetTab.id);
         } else {
@@ -53,17 +57,22 @@ const openEncoder = async (imageUrl = '', rawHtml = '', pageUrl = '', filename =
     return;
   }
 
-  if (fullUrl.startsWith('data:') || rawHtml) {
-    await chrome.storage.local.set({
-      pendingData: { url: fullUrl, html: rawHtml, filename }
-    });
-    chrome.tabs.create({ url: `${base}?pending=1`, active: true });
+  if (items.length === 0) {
+    chrome.tabs.create({ url: base, active: true });
     return;
   }
 
-  const dest = fullUrl ? `${base}?url=${encodeURIComponent(fullUrl)}` : base;
-  chrome.tabs.create({ url: dest, active: true });
+  if (items.length === 1 && !items[0].url.startsWith('data:') && !items[0].html && !items[0].filename) {
+    chrome.tabs.create({ url: `${base}?url=${encodeURIComponent(items[0].url)}`, active: true });
+    return;
+  }
+
+  await chrome.storage.local.set({ pendingItems: items });
+  chrome.tabs.create({ url: `${base}?pending=1`, active: true });
 };
+
+const openEncoder = (imageUrl = '', rawHtml = '', pageUrl = '', filename = '') =>
+  openEncoderBatch(imageUrl ? [{ url: imageUrl, html: rawHtml, filename }] : [], pageUrl);
 
 chrome.action.onClicked.addListener(tab => {
   const url = tab?.url || '';
@@ -88,8 +97,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         fallbackLink: info.linkUrl || ''
       }, options);
 
+      if (response?.items?.length) {
+        await openEncoderBatch(response.items, response.baseUrl || pageUrl);
+        return;
+      }
+
       if (response?.url) {
-        openEncoder(response.url, response.html || '', response.baseUrl || pageUrl, response.filename || '');
+        await openEncoder(response.url, response.html || '', response.baseUrl || pageUrl, response.filename || '');
         return;
       }
     } catch {
