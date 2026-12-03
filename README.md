@@ -1,46 +1,73 @@
 # base64EncodeCompressConvert
 
-A Manifest V3 browser extension for encoding, compressing, resizing, and converting images (and other files) into Base64 Data URIs directly in your browser.
+A Chrome extension built to streamline **CSS icon generation, extraction, and optimization** from any webpage—alongside full Base64 encoding, WebP/PNG conversion, resizing, and local persistence for any image format.
 
-## Features
+---
 
-* **Multiple Input Methods**
-  * **Context Menu:** Right-click any image, link, or page background (including Shadow DOM elements, CSS `background-image` URLs, and Imagus hover popups) and select `base64EncodeCompressConvert`.
-  * **Toolbar Icon:** Click the extension icon to open the encoder workspace directly.
-  * **Drag & Drop / File Picker:** Drag and drop multiple files anywhere onto the encoder page or use the file picker button.
-  * **Clipboard Paste:** Paste raw images or direct `http`/`https` image URLs anywhere on the page (`Ctrl+V` / `Cmd+V`).
-  * **URL Prompt Fallback:** If right-clicking an area without a detectable image, a prompt allows you to manually enter an image URL.
+## Why This Exists
 
-* **Compression, Conversion & Resizing**
-  * **Lossy WebP Compression (1%–100%):** Converts images to lightweight WebP Data URIs with adjustable quality (defaults to `50%`).
-  * **Lossless Mode (0%):** Preserves original formats without re-encoding (converts SVGs to PNG when needed).
-  * **Automatic Metadata Stripping:** Removes unnecessary ICC color profiles (`iCCP`) from WebP outputs and strips non-essential chunks (`iCCP`, `eXIf`, `tEXt`, `zTXt`, `iTXt`, `pHYs`, `tIME`) from lossless PNGs to minimize output size.
-  * **Smart Resizing:** Downscale images to preset max dimensions (`2048px`, `1024px`, `512px`, `128px`) or keep `Original (No Resize)`.
-  * **Live Re-encoding:** Adjusting the compression slider or max dimension dropdown automatically re-processes all currently loaded images in real time.
+Modern websites scatter UI icons across inline `<svg>` elements, external `<use>` sprite sheets, CSS `mask-image` layers, pseudo-elements (`::before` / `::after`), icon fonts, and Unicode emoji. Extracting them cleanly for reuse in CSS (`background-image` or `mask-image`) usually means digging through DevTools, manually resolving inherited colors, stripping editor bloat, and running external optimizers.
 
-* **Output & Workspace Management**
-  * **One-Click Copy:** Copy the raw Data URI or copy it pre-formatted as a CSS `background-image: url(...)` rule.
-  * **File Download:** Download the converted/compressed image directly to your device with the updated file extension.
-  * **Size Comparison & Warnings:** Displays final output size, exact KB/percentage saved, and highlights Data URIs larger than `100 KB`.
-  * **Persistent Session:** Saves encoded items in `IndexedDB` and remembers slider/dimension preferences in `localStorage` across sessions (with a one-click reset button to clear all data).
-  * **File Size Guardrail:** Skips files larger than `10 MB` to prevent browser memory issues.
+**base64EncodeCompressConvert** turns that entire workflow into a single right-click—extracting icons with their live rendered styles intact and automatically choosing the smallest possible Data URI representation.
 
-## Privacy & Data Handling
+---
 
-* **100% Local Processing:** All image encoding, compression, resizing, and metadata stripping happen entirely inside your browser using native HTML5 Canvas and JavaScript APIs.
-* **No External Servers or Tracking:** Your files, images, and generated Base64 strings are never uploaded, transmitted, or logged to any external server, analytics service, or third party.
-* **Local-Only Storage:** Encoded items and settings are saved strictly on your own machine (`IndexedDB` and `localStorage`) so your workspace persists across sessions.
-* **Full User Control:** You can remove individual items or wipe all stored data and preferences at any time using the clear/reset button in the toolbar.
+## Core Focus: Icon, SVG, Symbol & Emoji Extraction
+
+Right-click nearly any visual element on a webpage (including inside Shadow DOM and iframes) and select **base64EncodeCompressConvert**:
+
+### 1. Inline `<svg>` & External Sprite Resolution
+* **Computed Style Inlining:** Captures live CSS properties (`color`, `fill`, `stroke`, `opacity`, `stop-color`, etc.) directly onto the cloned SVG nodes so `currentColor` and stylesheet-driven icons look identical when isolated.
+* **External & Local `<use>` Sprite Expansion:** Automatically fetches referenced external SVG sprite sheets (with in-memory caching) and resolves `<symbol>` / `<use>` references into standalone, self-contained `<svg>` markup.
+* **Smart SVG Minification & Optimal Output:** Strips XML headers, comments, `<metadata>`, `<title>`, `<desc>`, editor namespaces (`inkscape`, `sodipodi`), and unreferenced `id` attributes while preserving active `url(#...)` gradients, masks, and clip paths.
+* **Automatic Size Comparison:** Compresses SVGs to WebP when rasterization shrinks the payload, or automatically keeps the minified `data:image/svg+xml` URI whenever vector markup is smaller—while still letting you download a crisp `.png` on demand.
+* **One-Click CSS & HTML Copy:** Copy the result directly as `background-image: url("...");`, raw Data URI, or the untouched original `<svg>` HTML.
+
+### 2. CSS `mask-image` & Background Layer Baking
+* **CSS Mask Color Baking:** Detects `mask-image` / `-webkit-mask-image` icons (commonly used by GitHub Octicons and modern design systems), reads the element's active `background-color` or `color`, and bakes that exact color directly into the extracted SVG or PNG.
+* **Sprite & Cropped Background Slicing:** Calculates `background-size`, `background-position`, and `background-repeat` to slice and render CSS sprite regions onto an offscreen canvas.
+
+### 3. Icon Fonts, Pseudo-Elements & Emoji Glyphs
+* **Pseudo-Element Extraction (`::before` / `::after`):** Decodes CSS `content` escape sequences (such as FontAwesome, Material Icons, Remix, Lucide, Tabler, Bootstrap Icons, etc.) and renders them at their exact computed font size, weight, and color onto a tightly cropped transparent PNG.
+* **Unicode Symbols & Emoji:** Detects multi-codepoint emoji clusters (`\p{Extended_Pictographic}`) and symbol glyphs directly under the cursor using caret/range hit-testing and exports them as crisp, trimmed PNG Data URIs.
+
+---
+
+## Full Feature Set
+
+### Flexible Input Methods
+* **Context Menu Extraction:** Right-click any `<img>`, `<svg>`, `<canvas>`, CSS background/mask, icon font, emoji, or link.
+* **Drag & Drop:** Drop local files, image URLs, or HTML image snippets anywhere onto the encoder page.
+* **Clipboard Paste (`Ctrl+V`):** Paste copied images, screenshots, or direct image URLs straight into the window.
+* **File Picker & Toolbar Action:** Click the extension icon on any direct image URL to encode it immediately, or open the workspace to batch-select files up to 10 MB.
+* **CORS Bypass Fallback:** Automatically retries cross-origin image fetches through the extension service worker when page-level CORS blocks access.
+
+### Compression, Resizing & Format Conversion
+* **Live Compression Slider (`0%–100%`):** Adjust quality in real time across all loaded items—`0%` preserves lossless originals (and converts SVGs to lossless PNG), while `1%–100%` encodes to lossy WebP.
+* **Metadata Stripping:** Automatically strips non-visual chunks (`iCCP`, `eXIf`, `tEXt`, `zTXt`, `iTXt`, `pHYs`, `tIME`) from lossless PNGs and removes `ICCP` chunks from WebP outputs to minimize Data URI byte size.
+* **Max Dimension Scaling:** Downscale oversized assets (`2048px`, `1024px`, `512px`, `128px`, or `Original`) while preserving aspect ratio.
+* **On-the-Fly PNG Export for Vector SVGs:** Even when an icon is kept as a compact `data:image/svg+xml` URI, clicking **Download** rasterizes it cleanly to `.png` at your chosen max dimension.
+
+### Workspace & Persistence
+* **Single-Tab Reuse:** Re-invoking the extension focuses your existing encoder tab instead of spawning duplicates.
+* **SHA-256 Deduplication:** Hashes incoming file bytes and normalizes URLs so duplicate pastes or extractions bump and highlight the existing card rather than creating clutter.
+* **IndexedDB Persistence:** Automatically saves encoded items, source files, and slider settings locally across browser restarts.
+
+---
 
 ## Installation (Developer Mode)
 
-* Clone or download this repository to your local machine.
-* Open your browser's extensions page (`chrome://extensions` or `edge://extensions`).
-* Enable **Developer mode** in the top-right corner.
-* Click **Load unpacked** and select the folder containing `manifest.json`.
+1. Clone or download this repository.
+2. Open `chrome://extensions/` in Chrome (or any Chromium-based browser).
+3. Enable **Developer mode** in the top-right corner.
+4. Click **Load unpacked** and select the project directory.
 
-## Permissions Used
+---
 
-* `contextMenus`: Adds the `base64EncodeCompressConvert` option to the right-click menu.
-* `tabs` & `activeTab`: Opens the encoder tab and communicates with the active page to locate right-clicked images.
-* `<all_urls>`: Allows the content script to detect images across websites and lets the encoder fetch remote image URLs you explicitly select or paste without CORS blocks.
+## Project Structure
+
+* `manifest.json` — Manifest V3 configuration, permissions, and script registration.
+* `background.js` — Context menu setup, tab reuse/focus management, and CORS fallback fetching.
+* `content.js` — Multi-pass DOM/Shadow DOM hit-testing, SVG style/sprite serialization, CSS mask baking, and glyph/emoji rendering.
+* `encoder.html` / `encoder.css` — Dark-themed encoder UI and responsive card layout.
+* `encoder.js` — WebP/PNG/SVG optimization pipeline, SHA-256 deduplication, clipboard/drop handlers, and IndexedDB storage.
