@@ -740,30 +740,29 @@
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
     const hasCoords = Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX > 0 || e.clientY > 0);
 
+    // Build an innermost-first list of unique elements under the cursor
     const candidates = new Set([
       ...(hasCoords ? getDeepElementsFromPoint(e.clientX, e.clientY) : []),
       ...path.filter(n => n?.nodeType === 1)
     ]);
 
-    // Pass 1: Direct IMG, SVG (including external <use> sprites), or CANVAS
+    // Walk strictly innermost -> outermost per element
     for (const el of candidates) {
+      // 1. Direct media on this node (<img>, <svg>, <canvas>)
       const direct = await resolveDirectMedia(el);
       if (direct) return direct;
-    }
 
-    // Pass 2: CSS background-image or mask-image / -webkit-mask-image on elements
-    for (const el of candidates) {
+      // 2. Pseudo-elements (::before / ::after) & inline glyphs on this node
+      //    (Checked BEFORE this node's background-image because pseudo-elements paint on top)
+      const glyphMedia = await extractPseudoOrGlyph(el, e.clientX, e.clientY);
+      if (glyphMedia) return glyphMedia;
+
+      // 3. CSS background-image or mask-image on this node
       const cssImg = await extractCssImageUrl(el);
       if (cssImg) return cssImg;
     }
 
-    // Pass 3: Pseudo-elements (::before / ::after) & inline emoji / symbol glyphs directly under cursor
-    for (const el of candidates) {
-      const glyphMedia = await extractPseudoOrGlyph(el, e.clientX, e.clientY);
-      if (glyphMedia) return glyphMedia;
-    }
-
-    // Pass 4: Fallback for buttons/links wrapping media (only if nothing was directly under the cursor)
+    // Fallback for buttons/links wrapping media (if cursor hit padding/empty space inside the button)
     for (const el of path) {
       if (el?.nodeType !== 1 || !isInteractiveContainer(el)) continue;
       const root = el.shadowRoot || el;
@@ -778,7 +777,7 @@
       }
     }
 
-    // Pass 5: Imagus hover-zoom popup fallback
+    // Imagus hover-zoom popup fallback
     if (document.querySelector('imagus-popup, #imagus')) {
       const hoveredLink = document.querySelector('a:hover[href]');
       if (hoveredLink && /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)(\?.*)?$/i.test(hoveredLink.href)) {
